@@ -40,6 +40,10 @@ def test_provider_http_failures_are_sanitized_and_do_not_reserve_key(
     assert response.status_code == expected
     assert response.json() == {"detail": "extraction provider request failed"
                                if expected == 502 else "extraction unavailable"}
+    if expected == 503:
+        assert response.headers["retry-after"] == "1"
+    else:
+        assert "retry-after" not in response.headers
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 0
     for _ in range(2):
@@ -191,6 +195,7 @@ def test_failed_extraction_can_retry_same_key(tmp_path, monkeypatch):
     failed = client.post("/extract", headers=headers, json=payload)
     assert failed.status_code == 503
     assert failed.json() == {"detail": "extraction unavailable"}
+    assert failed.headers["retry-after"] == "1"
     recovered = client.post("/extract", headers=headers, json=payload)
     assert recovered.status_code == 200
     cached = client.post("/extract", headers=headers, json=payload)
