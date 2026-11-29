@@ -476,6 +476,34 @@ def test_coerced_human_flag_is_not_cached_and_same_key_can_retry(tmp_path, monke
     assert extractor.call_count == 2
 
 
+def test_cache_insert_failure_cannot_report_success_or_reserve_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("PORTFOLIO_API_KEY", raising=False)
+    ticket = Ticket(category="technical", urgency=3, summary="Cannot log in", needs_human=True)
+    extractor = Mock(return_value=ticket)
+    path = tmp_path / "extract.db"
+    client = TestClient(create_app(extractor, str(path)), raise_server_exceptions=False)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TRIGGER fail_cache BEFORE INSERT ON requests "
+                   "BEGIN SELECT RAISE(ABORT, 'cache storage unavailable'); END")
+    headers = {"idempotency-key": "failed-cache-write"}
+    payload = {"text": "Cannot log into my account"}
+    response = client.post("/extract", headers=headers, json=payload)
+    assert response.status_code == 500
+    assert "cache storage unavailable" not in response.text
+    extractor.assert_called_once()
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 0
+        db.execute("DROP TRIGGER fail_cache")
+    for _ in range(2):
+        response = client.post("/extract", headers=headers, json=payload)
+        assert response.status_code == 200
+        assert response.json() == ticket.model_dump()
+    assert extractor.call_count == 2
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT key,result FROM requests").fetchall() == [
+            (headers["idempotency-key"], ticket.model_dump_json())]
+
+
 def test_unknown_ticket_fields_are_not_cached(tmp_path, monkeypatch):
     monkeypatch.delenv("PORTFOLIO_API_KEY", raising=False)
     ticket = Ticket(category="technical", urgency=3, summary="Cannot log in", needs_human=True)
